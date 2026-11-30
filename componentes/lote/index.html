@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root{--roxo:#6B3FA0;--roxo2:#4A2575;--fundo:#F5F3FA;--borda:#E6E1EE;--txt:#2B2238;--sub:#5F5A6B;--claro:#F6F2FC}
+  *{box-sizing:border-box}
+  body{margin:0;overflow:hidden;font-family:Inter,system-ui,-apple-system,"Segoe UI",sans-serif;background:var(--fundo);color:var(--txt);-webkit-text-size-adjust:100%}
+  main{max-width:720px;margin:0 auto;display:flex;flex-direction:column}
+  .topo{background:linear-gradient(90deg,#4A2575,#7B4BB5);color:#fff;padding:16px 16px 14px;display:flex;flex-direction:column;gap:10px}
+  .topo .t{font-size:18px;font-weight:700}.topo .s{font-size:12px;color:#EDE4F7}
+  .meta{display:flex;justify-content:space-between;font-size:12px}
+  .barra{height:8px;background:rgba(255,255,255,.25);border-radius:4px;overflow:hidden}.barra i{display:block;height:100%;background:#fff;border-radius:4px;transition:width .3s}
+  .corpo{padding:14px;display:flex;flex-direction:column;gap:10px}
+  .lbl{font-size:12px;font-weight:600;color:var(--sub);text-transform:uppercase;letter-spacing:.04em;margin:6px 2px 0}
+  .dica{font-size:12px;color:var(--sub);line-height:1.45}
+  input{width:100%;min-height:46px;border:1px solid #D9D2E5;border-radius:10px;background:#fff;padding:0 14px;font:inherit;font-size:16px;color:var(--txt)}
+  input:focus{outline:2px solid var(--roxo);border-color:var(--roxo)}
+  .cli{background:#fff;border:1px solid var(--borda);border-radius:12px;padding:12px}
+  .cli.on{border:2px solid var(--roxo);padding:11px}
+  .row{display:flex;align-items:center;gap:12px;cursor:pointer;min-height:40px}
+  .ck{width:26px;height:26px;border-radius:7px;border:2px solid #B9A8D6;display:flex;align-items:center;justify-content:center;flex:none;color:transparent;font-weight:700}
+  .on .ck{background:var(--roxo);border-color:var(--roxo);color:#fff}
+  .nm{font-size:15px;font-weight:600}.d{font-size:12px;color:var(--sub)}
+  .ex{display:none;padding:8px 0 0 38px;flex-direction:column;gap:8px}.on .ex{display:flex}
+  .chips{display:flex;flex-wrap:wrap;gap:6px}
+  .ch{min-height:38px;padding:0 12px;border-radius:19px;font:inherit;font-size:14px;background:#fff;color:var(--txt);border:1px solid #D9D2E5;cursor:pointer}
+  .ch.s{background:var(--roxo);color:#fff;border-color:var(--roxo);font-weight:600}
+  .ch.p{min-height:32px;font-size:12px;padding:0 10px}
+  .seg{display:inline-flex;border:1px solid #D9D2E5;border-radius:8px;overflow:hidden;align-self:flex-start}
+  .seg button{border:0;background:#fff;font:inherit;font-size:13px;padding:7px 12px;cursor:pointer;color:var(--txt)}.seg button.s{background:#EFE8F8;color:var(--roxo2);font-weight:600}
+  .lnk{border:0;background:none;color:var(--roxo2);font:inherit;font-size:12px;font-weight:600;cursor:pointer;padding:0;align-self:flex-start}
+  .btn{width:100%;min-height:54px;border:0;border-radius:12px;background:var(--roxo);color:#fff;font:inherit;font-size:16px;font-weight:700;cursor:pointer}
+  .btn:disabled{background:#B9A8D6}
+  .erro{font-size:13px;color:#B42318;font-weight:600;min-height:18px}
+  .ok{background:#E3F4EA;color:#1E7B45;border-radius:10px;padding:12px;font-size:14px;font-weight:600;text-align:center}
+  .vazio{font-size:13px;color:var(--sub);font-style:italic;padding:4px 2px}
+  .faixa-teste{background:#FFF4D6;color:#8A5A00;font-size:12px;text-align:center;padding:6px 10px;font-weight:600}
+</style>
+</head>
+<body>
+<main id="app"></main>
+<script>
+// "Fim do dia": a assessora marca vários clientes com quem falou e registra tudo de uma vez.
+// Recebe: nome, feitos, meta, teste, agenda [{n,d}], recentes [{n,d}], clientes [{n,d}], resposta {nonce, ok, n, erro}.
+// Devolve: {nonce, itens:[{cliente, resultado, origem, tipo}]}.
+let A = {agenda: [], recentes: [], clientes: [], feitos: 0, meta: 20};
+const RES = [['Pedido', 'Pedido fechado'], ['Orçamento', 'Orçamento enviado'], ['Vai retornar', 'Vai retornar'], ['Sem resposta', 'Sem resposta'],
+             ['Sem interesse', 'Sem interesse no momento'], ['Relacionamento', 'Só relacionamento'], ['Troca', 'Troca']];
+const TIPOS = ['Whatsapp', 'Telefone', 'Loja', 'Visita', 'E-mail'];
+const chave = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
+const $ = s => document.querySelector(s);
+let S = {}, extras = [], busca = '', erro = '', ok = '', pendente = null, vistos = {}, canalAberto = {};
+
+function selecionados() { return Object.keys(S).filter(n => S[n] && S[n].on); }
+function cartao(c) {
+  const s = S[c.n] || {}, on = !!s.on;
+  return `<div class="cli ${on ? 'on' : ''}" data-cli="${esc(c.n)}">
+    <div class="row" data-tog="1"><div class="ck">✓</div><div style="flex:1;min-width:0"><div class="nm">${esc(c.n)}</div><div class="d">${esc(c.d || '')}</div></div></div>
+    <div class="ex">
+      <div class="chips">${RES.map(([l, v]) => `<button class="ch ${s.r === v ? 's' : ''}" data-r="${esc(v)}">${l}</button>`).join('')}</div>
+      <div class="seg">${[['Ativo (eu procurei)', 'Eu procurei'], ['Receptivo (cliente procurou)', 'Cliente procurou']].map(([v, l]) => `<button class="${(s.o || 'Ativo (eu procurei)') === v ? 's' : ''}" data-o="${v}">${l}</button>`).join('')}</div>
+      ${canalAberto[c.n] ? `<div class="chips">${TIPOS.map(t => `<button class="ch p ${(s.t || 'Whatsapp') === t ? 's' : ''}" data-t="${t}">${t}</button>`).join('')}</div>`
+        : `<button class="lnk" data-canal="1">Canal: ${esc(s.t || 'Whatsapp')} · trocar</button>`}
+    </div></div>`;
+}
+function lista(titulo, L, vazio) {
+  return `<div class="lbl">${titulo}</div>` + (L.length ? L.map(cartao).join('') : `<div class="vazio">${vazio}</div>`);
+}
+function render() {
+  const sel = selecionados(), tot = A.feitos + sel.length, pct = Math.min(100, 100 * tot / (A.meta || 20));
+  const q = chave(busca);
+  const ja = new Set([...A.agenda, ...A.recentes, ...extras].map(c => c.n));
+  const achados = q.length >= 2 ? A.clientes.filter(c => chave(c.n).includes(q) && !ja.has(c.n)).slice(0, 6) : [];
+  $('#app').innerHTML = (A.teste ? '<div class="faixa-teste">MODO DE TESTE · nada vai para a planilha</div>' : '') +
+    `<div class="topo"><div><div class="t">Fim do dia</div><div class="s">${esc(A.nome || '')} · marque com quem você falou hoje</div></div>
+      <div><div class="meta"><span>Atendimentos hoje${sel.length ? ' (com os marcados)' : ''}</span><b>${tot} / ${A.meta || 20}</b></div><div class="barra"><i style="width:${pct}%"></i></div></div></div>
+    <div class="corpo">
+      ${ok ? `<div class="ok">${esc(ok)}</div>` : ''}
+      <input id="busca" placeholder="🔎 Buscar outro cliente da carteira" value="${esc(busca)}" autocomplete="off">
+      ${achados.length ? achados.map(c => `<div class="cli" style="cursor:pointer" data-add="${esc(c.n)}"><div class="nm">+ ${esc(c.n)}</div><div class="d">${esc(c.d || '')}</div></div>`).join('') : ''}
+      ${extras.length ? lista('Adicionados por você', extras, '') : ''}
+      ${lista('Da sua agenda de hoje', A.agenda, 'Todos os clientes da agenda de hoje já foram registrados.')}
+      ${lista('Recentes (orçamento ou retorno pendente)', A.recentes, 'Nenhum retorno pendente.')}
+      <div class="erro" id="erro">${esc(erro)}</div>
+      <button class="btn" id="salvar" ${pendente ? 'disabled' : ''}>${pendente ? 'Registrando…' : sel.length ? 'Registrar ' + sel.length + ' atendimento' + (sel.length > 1 ? 's' : '') : 'Marque os clientes acima'}</button>
+      <div class="dica" style="text-align:center">Tudo entra como WhatsApp, a menos que você troque o canal. Para registrar uma oportunidade ou mais detalhes, use a aba Registrar.</div>
+    </div>`;
+  ligar(); setTimeout(altura, 0);
+}
+function ligar() {
+  document.querySelectorAll('.cli[data-cli]').forEach(el => {
+    const n = el.dataset.cli;
+    el.querySelector('[data-tog]').onclick = () => { S[n] = S[n] || {}; S[n].on = !S[n].on; erro = ''; ok = ''; render(); };
+    el.querySelectorAll('[data-r]').forEach(b => b.onclick = () => { S[n].r = b.dataset.r; erro = ''; render(); });
+    el.querySelectorAll('[data-o]').forEach(b => b.onclick = () => { S[n].o = b.dataset.o; render(); });
+    el.querySelectorAll('[data-t]').forEach(b => b.onclick = () => { S[n].t = b.dataset.t; canalAberto[n] = false; render(); });
+    const cn = el.querySelector('[data-canal]'); if (cn) cn.onclick = () => { canalAberto[n] = true; render(); };
+  });
+  document.querySelectorAll('[data-add]').forEach(el => el.onclick = () => {
+    const c = A.clientes.find(x => x.n === el.dataset.add); if (!c) return;
+    extras.unshift(c); S[c.n] = {on: true}; busca = ''; render();
+  });
+  const bu = $('#busca');
+  bu.oninput = () => { busca = bu.value; const p = bu.selectionStart; render(); const n = $('#busca'); n.focus(); try { n.setSelectionRange(p, p); } catch (e) {} };
+  $('#salvar').onclick = salvar;
+}
+function salvar() {
+  const sel = selecionados();
+  if (!sel.length) { erro = 'Marque pelo menos um cliente.'; render(); return; }
+  const falta = sel.filter(n => !S[n].r);
+  if (falta.length) { erro = 'Falta escolher o resultado de ' + (falta.length === 1 ? falta[0] : falta.length + ' clientes') + '.'; render(); return; }
+  pendente = Date.now() + '-' + Math.random().toString(36).slice(2, 8);
+  const itens = sel.map(n => ({cliente: n, resultado: S[n].r, origem: S[n].o || 'Ativo (eu procurei)', tipo: S[n].t || 'Whatsapp'}));
+  render();
+  enviar('streamlit:setComponentValue', {value: {nonce: pendente, itens}, dataType: 'json'});
+  setTimeout(() => { if (pendente) { pendente = null; erro = 'Demorou demais para registrar. Confira a internet e tente de novo.'; render(); } }, 30000);
+}
+function enviar(tipo, extra) { window.parent.postMessage(Object.assign({isStreamlitMessage: true, type: tipo}, extra || {}), '*'); }
+let alturaEnviada = 0;
+function altura() { const h = Math.ceil($('main').getBoundingClientRect().bottom) + 8; if (Math.abs(h - alturaEnviada) > 2) { alturaEnviada = h; enviar('streamlit:setFrameHeight', {height: h}); } }
+window.addEventListener('message', ev => {
+  const m = ev.data;
+  if (!m || m.type !== 'streamlit:render') return;
+  const a = (m.args || {}).dados || {};
+  A = Object.assign({agenda: [], recentes: [], clientes: [], feitos: 0, meta: 20}, a);
+  const r = a.resposta;
+  if (r && r.nonce && !vistos[r.nonce]) {
+    vistos[r.nonce] = 1;
+    if (r.nonce === pendente) {
+      pendente = null;
+      if (r.ok) { S = {}; extras = []; canalAberto = {}; erro = ''; ok = '✓ ' + r.n + ' atendimento' + (r.n > 1 ? 's registrados' : ' registrado') + '. Vão para a planilha na próxima rodada do robô.';
+        try { window.parent.scrollTo(0, 0); } catch (e) {} }
+      else erro = r.erro || 'Não consegui registrar. Tente de novo.';
+    }
+  }
+  render();
+});
+if (window.ResizeObserver) new ResizeObserver(altura).observe(document.body);
+render();
+enviar('streamlit:componentReady', {apiVersion: 1});
+</script>
+</body>
+</html>

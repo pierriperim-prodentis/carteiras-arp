@@ -22,7 +22,7 @@ Secrets (Streamlit Cloud > Settings > Secrets):
 """
 
 import os
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import unicodedata
 
 import requests
@@ -123,6 +123,16 @@ def agora_utc():
     return datetime.now(timezone.utc).isoformat()
 
 
+def gravar_lote(token, linhas):
+    r = requests.post(f"{URL}/rest/v1/carteira_registros", headers={**_h(token), "Prefer": "return=minimal"},
+                      json=linhas, timeout=TIMEOUT)
+    if r.status_code == 401:
+        raise PermissionError
+    if r.status_code >= 300:
+        raise RuntimeError(r.text[:300])
+    return len(linhas)
+
+
 def corrigir_registro(token, rid, dados):
     """Corrige/apaga um registro do próprio dia (o banco recusa outros). O robô ajusta a planilha."""
     r = requests.patch(f"{URL}/rest/v1/carteira_registros", params={"id": f"eq.{int(rid)}"},
@@ -140,6 +150,7 @@ def corrigir_registro(token, rid, dados):
 PASTA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "componentes")
 _lembrar = components.declare_component("lembrar", path=os.path.join(PASTA, "lembrar"))
 _registrar = components.declare_component("registrar", path=os.path.join(PASTA, "registrar"))
+_lote = components.declare_component("lote", path=os.path.join(PASTA, "lote"))
 
 
 def chave(s):
@@ -287,12 +298,14 @@ if a:
         # celular abre no Registrar; computador abre na carteira
         ua = str(st.context.headers.get("User-Agent", "")).lower()
         celular = any(x in ua for x in ("iphone", "android", "mobile", "ipad"))
-        padrao = "📝 Registrar" if celular else "📊 Minha carteira"
-        esc = st.segmented_control("Tela", ["📝 Registrar", "📊 Minha carteira"], default=padrao,
+        # no celular: até 16h abre no Registrar; depois das 16h, no Fim do dia
+        hora = datetime.now(cd.TZ).hour
+        padrao = ("✅ Fim do dia" if hora >= 16 else "📝 Registrar") if celular else "📊 Carteira"
+        esc = st.segmented_control("Tela", ["📝 Registrar", "✅ Fim do dia", "📊 Carteira"], default=padrao,
                                    key="aba", label_visibility="collapsed")
-    aba = "registrar" if (esc or padrao) == "📝 Registrar" else "carteira"
+    aba = {"📝 Registrar": "registrar", "✅ Fim do dia": "lote"}.get(esc or padrao, "carteira")
 
-if aba == "registrar":
+if aba in ("registrar", "lote"):
     hoje = cd.hoje()
     try:
         regs = ler("carteira_registros", token_atual(), {"data": f"eq.{hoje}"})
@@ -321,63 +334,120 @@ if aba == "registrar":
         meus.append({**{k: v for k, v in r.items() if v is not None}, "hora": hora})
     feitos = int(ph.get("atendimentos") or 0) + len(pendentes)
 
-    resp = st.session_state.get("resposta")
-    valor = _registrar(dados={"nome": f"Minha carteira — {a['nome']}", "clientes": clientes, "agenda": agenda,
-                              "feitos": feitos, "meta": int(ph.get("meta") or 20), "teste": TESTE, "resposta": resp,
-                              "meus": meus},
-                       key="registrar", default=None)
-    feitos_nonces = st.session_state.setdefault("nonces", set())
-    if valor and valor.get("nonce") and valor["nonce"] not in feitos_nonces:
-        feitos_nonces.add(valor["nonce"])
-        acao = valor.get("acao")
-        if acao == "apagar":
+    if aba == "lote":
+        def _d_cli(c):
+            u = c.get("ultima_compra")
+            return " · ".join(x for x in [c.get("status"), ("última compra " + u[5:7] + "/" + u[:4]) if u else None] if x)
+        por_nome = {c["cliente"]: c for c in a.get("clientes", [])}
+        ag_l = [{"n": x["cliente"], "d": " · ".join(v for v in [x.get("status"), x.get("motivo"),
+                 ("risco " + "R$ {:,.0f}".format(x["valor_risco"]).replace(",", ".") + "/mês") if x.get("valor_risco") else None] if v)}
+                for x in sorted(a.get("agenda_hoje", []), key=lambda x: x.get("posicao", 99)) if chave(x["cliente"]) not in atendidos]
+        limite = (datetime.now(cd.TZ).date() - timedelta(days=10)).isoformat()
+        rec, vistos_rec = [], {chave(x["n"]) for x in ag_l} | atendidos
+        for it in a.get("interacoes", []):                    # já vêm do mais novo para o mais antigo
+            k = chave(it.get("cliente"))
+            if not it.get("cliente") or k in vistos_rec or (it.get("data") or "") < limite:
+                continue
+            pc = it.get("proximo_contato")
+            if it.get("resultado") == "Orçamento enviado":
+                d = "Orçamento enviado em " + str(it["data"])[8:10] + "/" + str(it["data"])[5:7]
+            elif it.get("resultado") == "Vai retornar" or (pc and pc <= hoje):
+                d = ("Combinou retorno para " + pc[8:10] + "/" + pc[5:7]) if pc else "Ficou de retornar"
+            else:
+                continue
+            vistos_rec.add(k)
+            rec.append({"n": it["cliente"], "d": d})
+        todos = [{"n": c["cliente"], "d": _d_cli(c)} for c in a.get("clientes", [])]
+        resp_l = st.session_state.get("resposta_lote")
+        v = _lote(dados={"nome": f"Minha carteira — {a['nome']}", "feitos": feitos, "meta": int(ph.get("meta") or 20),
+                         "teste": TESTE, "agenda": ag_l, "recentes": rec[:15], "clientes": todos, "resposta": resp_l},
+                  key="lote", default=None)
+        ja_l = st.session_state.setdefault("nonces_lote", set())
+        if v and v.get("nonce") and v["nonce"] not in ja_l:
+            ja_l.add(v["nonce"])
+            oficiais = {chave(c["cliente"]): c["cliente"] for c in a.get("clientes", [])}
+            linhas = []
+            for it in v.get("itens") or []:
+                nome = oficiais.get(chave(it.get("cliente")))
+                if not nome or it.get("resultado") not in {"Pedido fechado", "Orçamento enviado", "Vai retornar", "Sem resposta",
+                                                         "Sem interesse no momento", "Só relacionamento", "Troca"}:
+                    continue
+                linhas.append({"cliente": nome, "cliente_novo": False, "resultado": it["resultado"],
+                               "origem": it.get("origem") if it.get("origem") in ("Ativo (eu procurei)", "Receptivo (cliente procurou)") else "Ativo (eu procurei)",
+                               "tipo": it.get("tipo") if it.get("tipo") in ("Whatsapp", "Telefone", "Loja", "Visita", "E-mail") else "Whatsapp",
+                               "teste": TESTE})
             try:
+                if not linhas:
+                    raise ValueError
                 try:
-                    novo = corrigir_registro(token_atual(), valor["id"], {"apagado": True, "editado_em": agora_utc(), "sync_pendente": True})
+                    n = gravar_lote(token_atual(), linhas)
                 except PermissionError:
                     renovar_ou_sair()
-                    novo = corrigir_registro(token_atual(), valor["id"], {"apagado": True, "editado_em": agora_utc(), "sync_pendente": True})
-                st.session_state["resposta"] = {"nonce": valor["nonce"], "ok": True, "registro": novo, "acao": "apagar"}
-            except LookupError:
-                st.session_state["resposta"] = {"nonce": valor["nonce"], "ok": False, "erro": "Só dá para apagar registros de hoje."}
+                    n = gravar_lote(token_atual(), linhas)
+                st.session_state["resposta_lote"] = {"nonce": v["nonce"], "ok": True, "n": n}
             except Exception:
-                st.session_state["resposta"] = {"nonce": valor["nonce"], "ok": False, "erro": "Não consegui apagar agora. Tente de novo."}
+                st.session_state["resposta_lote"] = {"nonce": v["nonce"], "ok": False,
+                                                     "erro": "Não consegui registrar agora. Confira a internet e tente de novo."}
             st.rerun()
-        r = dict(valor.get("registro") or {})
-        oficiais = {chave(c["n"]): c["n"] for c in clientes}
-        nome = " ".join(str(r.get("cliente", "")).split())
-        if chave(nome) in oficiais:                     # digitou diferente, mas é cliente da carteira
-            nome, r["cliente_novo"] = oficiais[chave(nome)], False
-        campos = ("cliente_novo", "origem", "tipo", "resultado", "proximo_contato", "sist_implantes",
-                  "concorrente", "motivo", "nivel_risco", "observacoes",
-                  "op_classificacao", "op_oportunidade", "op_potencial", "op_valor", "op_proxima_acao", "op_data_proxima",
-                  "mig_loja", "mig_codigo")
-        linha = {k: r.get(k) for k in campos}
-        if linha.get("op_classificacao"):          # região da oportunidade = loja principal do cliente
-            lojas = next((c.get("lojas") or "" for c in a.get("clientes", []) if c.get("cliente") == nome), "")
-            linha["op_regiao"] = {"PMW": "Palmas", "ITZ": "Imperatriz", "SLZ": "São Luís"}.get(lojas.strip()[:3].upper())
-        linha.update(cliente=nome, teste=TESTE)
-        if acao == "editar":                       # correção: não muda o novo cadastro nem o modo de teste
-            for k in ("mig_loja", "mig_codigo", "teste"):
-                linha.pop(k, None)
-            linha.update(editado_em=agora_utc(), sync_pendente=True)
-            if not linha.get("op_classificacao"):
-                linha["op_regiao"] = None
-        try:
+    else:
+
+        resp = st.session_state.get("resposta")
+        valor = _registrar(dados={"nome": f"Minha carteira — {a['nome']}", "clientes": clientes, "agenda": agenda,
+                                  "feitos": feitos, "meta": int(ph.get("meta") or 20), "teste": TESTE, "resposta": resp,
+                                  "meus": meus},
+                           key="registrar", default=None)
+        feitos_nonces = st.session_state.setdefault("nonces", set())
+        if valor and valor.get("nonce") and valor["nonce"] not in feitos_nonces:
+            feitos_nonces.add(valor["nonce"])
+            acao = valor.get("acao")
+            if acao == "apagar":
+                try:
+                    try:
+                        novo = corrigir_registro(token_atual(), valor["id"], {"apagado": True, "editado_em": agora_utc(), "sync_pendente": True})
+                    except PermissionError:
+                        renovar_ou_sair()
+                        novo = corrigir_registro(token_atual(), valor["id"], {"apagado": True, "editado_em": agora_utc(), "sync_pendente": True})
+                    st.session_state["resposta"] = {"nonce": valor["nonce"], "ok": True, "registro": novo, "acao": "apagar"}
+                except LookupError:
+                    st.session_state["resposta"] = {"nonce": valor["nonce"], "ok": False, "erro": "Só dá para apagar registros de hoje."}
+                except Exception:
+                    st.session_state["resposta"] = {"nonce": valor["nonce"], "ok": False, "erro": "Não consegui apagar agora. Tente de novo."}
+                st.rerun()
+            r = dict(valor.get("registro") or {})
+            oficiais = {chave(c["n"]): c["n"] for c in clientes}
+            nome = " ".join(str(r.get("cliente", "")).split())
+            if chave(nome) in oficiais:                     # digitou diferente, mas é cliente da carteira
+                nome, r["cliente_novo"] = oficiais[chave(nome)], False
+            campos = ("cliente_novo", "origem", "tipo", "resultado", "proximo_contato", "sist_implantes",
+                      "concorrente", "motivo", "nivel_risco", "observacoes",
+                      "op_classificacao", "op_oportunidade", "op_potencial", "op_valor", "op_proxima_acao", "op_data_proxima",
+                      "mig_loja", "mig_codigo")
+            linha = {k: r.get(k) for k in campos}
+            if linha.get("op_classificacao"):          # região da oportunidade = loja principal do cliente
+                lojas = next((c.get("lojas") or "" for c in a.get("clientes", []) if c.get("cliente") == nome), "")
+                linha["op_regiao"] = {"PMW": "Palmas", "ITZ": "Imperatriz", "SLZ": "São Luís"}.get(lojas.strip()[:3].upper())
+            linha.update(cliente=nome, teste=TESTE)
+            if acao == "editar":                       # correção: não muda o novo cadastro nem o modo de teste
+                for k in ("mig_loja", "mig_codigo", "teste"):
+                    linha.pop(k, None)
+                linha.update(editado_em=agora_utc(), sync_pendente=True)
+                if not linha.get("op_classificacao"):
+                    linha["op_regiao"] = None
             try:
-                novo = (corrigir_registro(token_atual(), valor["id"], linha) if acao == "editar"
-                        else gravar_registro(token_atual(), linha))
-            except PermissionError:
-                renovar_ou_sair()
-                novo = (corrigir_registro(token_atual(), valor["id"], linha) if acao == "editar"
-                        else gravar_registro(token_atual(), linha))
-            st.session_state["resposta"] = {"nonce": valor["nonce"], "ok": True, "registro": novo, "acao": acao}
-        except LookupError:
-            st.session_state["resposta"] = {"nonce": valor["nonce"], "ok": False, "erro": "Só dá para corrigir registros de hoje."}
-        except Exception:
-            st.session_state["resposta"] = {"nonce": valor["nonce"], "ok": False,
-                                            "erro": "Não consegui salvar agora. Confira a internet e tente de novo."}
-        st.rerun()
+                try:
+                    novo = (corrigir_registro(token_atual(), valor["id"], linha) if acao == "editar"
+                            else gravar_registro(token_atual(), linha))
+                except PermissionError:
+                    renovar_ou_sair()
+                    novo = (corrigir_registro(token_atual(), valor["id"], linha) if acao == "editar"
+                            else gravar_registro(token_atual(), linha))
+                st.session_state["resposta"] = {"nonce": valor["nonce"], "ok": True, "registro": novo, "acao": acao}
+            except LookupError:
+                st.session_state["resposta"] = {"nonce": valor["nonce"], "ok": False, "erro": "Só dá para corrigir registros de hoje."}
+            except Exception:
+                st.session_state["resposta"] = {"nonce": valor["nonce"], "ok": False,
+                                                "erro": "Não consegui salvar agora. Confira a internet e tente de novo."}
+            st.rerun()
 else:
     cd.mostrar(dados)
 
