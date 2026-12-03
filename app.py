@@ -22,6 +22,7 @@ Secrets (Streamlit Cloud > Settings > Secrets):
 """
 
 import os
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import unicodedata
 
@@ -218,27 +219,50 @@ def renovar_ou_sair():
     return novo["access_token"]
 
 
+# Os dados da carteira ficam guardados por 5 minutos para cada usuário (o robô só atualiza o banco de
+# hora em hora). Assim trocar de aba, abrir um cliente ou voltar não busca tudo de novo no banco.
+# Os registros do dia (Registrar / Fim do dia) continuam sendo lidos na hora, sem guardar.
+CACHE_SEG = 300
+
+
+@st.cache_data(ttl=CACHE_SEG, show_spinner=False)
+def _perfil(uid, _tok):
+    """(tem acesso, é gestor). Pi e André não têm carteira, mas leem as 7 (permissão no banco)."""
+    if ler("carteira_usuarios", _tok):
+        return True, False
+    g = bool(ler("carteira_gestores", _tok))
+    return g, g
+
+
+@st.cache_data(ttl=CACHE_SEG, show_spinner="Carregando a carteira…")
+def _dados(uid, _tok, dia):
+    """As 5 tabelas buscadas ao mesmo tempo (antes era uma depois da outra)."""
+    consultas = {
+        "carteira_resumo": {},
+        "carteira_placar_dia": {"data": f"gte.{cd.desde(45)}", "order": "data"},
+        "carteira_agenda_dia": {"data": f"eq.{dia}"},
+        "carteira_clientes": dict([cd.FILTRO_CLIENTES]),
+        "carteira_interacoes": {"valido": "eq.true"},
+    }
+    with ThreadPoolExecutor(max_workers=len(consultas)) as ex:
+        fut = {t: ex.submit(ler, t, _tok, f) for t, f in consultas.items()}
+        return {t: f.result() for t, f in fut.items()}
+
+
 def carregar():
     tok = token_atual()
-    try:
-        eu = ler("carteira_usuarios", tok)
-    except PermissionError:
-        tok = renovar_ou_sair()
-        eu = ler("carteira_usuarios", tok)
-    gestor = False
-    if not eu:
-        gestor = bool(ler("carteira_gestores", tok))      # Pi e André: leem as 7 carteiras (permissão no banco)
-        if not gestor:
-            return None, tok
-    st.session_state["gestor"] = gestor
-    tab = {
-        "carteira_resumo": ler("carteira_resumo", tok),
-        "carteira_placar_dia": ler("carteira_placar_dia", tok, {"data": f"gte.{cd.desde(45)}", "order": "data"}),
-        "carteira_agenda_dia": ler("carteira_agenda_dia", tok, {"data": f"eq.{cd.hoje()}"}),
-        "carteira_clientes": ler("carteira_clientes", tok, dict([cd.FILTRO_CLIENTES])),
-        "carteira_interacoes": ler("carteira_interacoes", tok, {"valido": "eq.true"}),
-    }
-    return tab, tok
+    uid = st.session_state["sessao"].get("user", {}).get("id") or st.session_state["sessao"].get("user", {}).get("email", "")
+    for tentativa in (1, 2):
+        try:
+            ok, gestor = _perfil(uid, tok)
+            if not ok:
+                return None, tok
+            st.session_state["gestor"] = gestor
+            return _dados(uid, tok, str(cd.hoje())), tok
+        except PermissionError:                          # chave vencida: renova e tenta de novo
+            if tentativa == 2:
+                raise
+            tok = renovar_ou_sair()
 
 
 tab, token = carregar()
