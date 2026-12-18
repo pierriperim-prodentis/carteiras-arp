@@ -32,7 +32,22 @@ import streamlit.components.v1 as components
 
 import carteiras_dados as cd
 
-st.set_page_config(page_title="Minha carteira — ARP", page_icon="🦷", layout="wide", initial_sidebar_state="expanded")
+_ICONE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "icon-192.png")  # símbolo da Pródentis
+st.set_page_config(page_title="Minha carteira — ARP", page_icon=_ICONE if os.path.exists(_ICONE) else "🦷",
+                   layout="wide", initial_sidebar_state="expanded")
+
+# Tela de abertura com a logo da Pródentis (splash.py): fica até a carteira (ou o login) aparecer.
+try:
+    import splash
+    _tela = splash.abrir()
+except Exception:
+    splash, _tela = None, None
+
+
+def _fim_splash():
+    if _tela is not None:
+        splash.fechar(_tela)
+
 st.markdown("""<style>
 #MainMenu, footer, [data-testid="stHeader"], [data-testid="stToolbar"]{visibility:hidden;height:0}
 section[data-testid="stMain"], [data-testid="stAppViewContainer"]{background:#F5F3FA !important}
@@ -163,6 +178,7 @@ TESTE = st.query_params.get("teste") == "1"
 
 if not URL or not CHAVE:
     st.error("App sem configuração (SUPABASE_URL / SUPABASE_ANON_KEY nos Secrets).")
+    _fim_splash()
     st.stop()
 
 sessao = st.session_state.get("sessao")
@@ -186,7 +202,10 @@ if not sessao:
         st.rerun()
     # 2) login normal
     with st.container(key="login"):
-        st.markdown("## 🦷 Minha carteira")
+        _logo = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "logo_prodentis.png")
+        if os.path.exists(_logo):
+            st.image(_logo, width=230)
+        st.markdown("## Minha carteira")
         st.caption("Entre com o seu e-mail da Pródentis e a senha que você recebeu.")
         with st.form("login_form"):
             email = st.text_input("E-mail")
@@ -202,6 +221,7 @@ if not sessao:
                 st.session_state.pop("saiu", None)
                 st.rerun()
             st.error("E-mail ou senha incorretos.")
+    _fim_splash()
     st.stop()
 
 
@@ -303,6 +323,7 @@ with st.sidebar:
 
 if tab is None:
     st.warning("Seu login ainda não está ligado a uma carteira. Fale com o Pi.")
+    _fim_splash()
     st.stop()
 
 if st.session_state.get("gestor"):
@@ -311,6 +332,7 @@ if st.session_state.get("gestor"):
     with st.container(key="conta_cel"):
         with st.expander(f"👤 Minha conta · {email_eu}"):
             painel_conta("_cel")
+    _fim_splash()
     st.stop()
 
 dados = cd.montar(tab, "assessora")
@@ -478,3 +500,5 @@ else:
 with st.container(key="conta_cel"):
     with st.expander(f"👤 Minha conta · {email_eu}"):
         painel_conta("_cel")
+
+_fim_splash()
